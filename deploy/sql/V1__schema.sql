@@ -2,6 +2,11 @@
 -- 多平台爆款内容热榜 — 数据库结构 V1
 -- MySQL 8.0+  (utf8mb4)
 -- ============================================================
+-- 重要：必须保证客户端以 utf8mb4 读取本文件，否则中文注释会以 GBK
+-- 误读后写入，出现“骞冲彴瀛楀吀”这类乱码（且部分字节丢失不可逆）。
+--   mysql --default-character-set=utf8mb4 -u root -p < V1__schema.sql
+-- 下面的 SET NAMES 是第二道保险，避免忘记加参数。
+SET NAMES utf8mb4;
 
 -- ---------- 平台字典 ----------
 CREATE TABLE IF NOT EXISTS platform (

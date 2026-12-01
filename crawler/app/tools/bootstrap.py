@@ -10,7 +10,10 @@
     python -m app.tools.bootstrap
 """
 import logging
+import os
+import subprocess
 import sys
+import time
 
 from app.core.browser import CdpError, cdp_session
 from app.models import db as repo
@@ -25,6 +28,103 @@ TARGETS = [
 ]
 
 LINE = "─" * 56
+
+# 常见安装位置，用于自动定位浏览器
+CHROME_CANDIDATES = [
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+]
+
+PROFILE_DIR = os.path.expandvars(r"%LOCALAPPDATA%\HotRankChrome")
+
+
+def find_chrome() -> str | None:
+    for path in CHROME_CANDIDATES:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def cmd_launch() -> int:
+    """只做第 0 步：确保调试端口可用，并提示用户去登录。"""
+    print("\n" + "=" * 56)
+    print("  热榜雷达 · 抖音 / 小红书 一键接入")
+    print("=" * 56)
+
+    if cdp_alive():
+        print("\n  调试端口 9222 已在运行，直接复用现有浏览器。")
+        _print_login_hint()
+        return 0
+
+    chrome = find_chrome()
+    if not chrome:
+        print("\n  ✗ 没有找到 Chrome / Edge。")
+        print("    请手动修改 crawler/app/tools/bootstrap.py 里的 CHROME_CANDIDATES。")
+        return 1
+
+    print(f"\n  浏览器: {chrome}")
+    print(f"  调试端口: 9222")
+    print(f"  独立配置目录: {PROFILE_DIR}")
+    print("  正在启动 ...")
+
+    # 以「脱离父进程」的方式启动：脚本退出 / 终端关闭后 Chrome 仍继续运行
+    DETACHED_PROCESS = 0x00000008
+    CREATE_NEW_PROCESS_GROUP = 0x00000200
+    CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+    is_win = os.name == "nt"
+    base_flags = (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP) if is_win else 0
+
+    args = [
+        chrome,
+        "--remote-debugging-port=9222",
+        f"--user-data-dir={PROFILE_DIR}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "https://www.douyin.com/",
+        "https://www.xiaohongshu.com/explore",
+    ]
+
+    def _spawn(flags: int) -> None:
+        subprocess.Popen(
+            args,
+            creationflags=flags,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+
+    try:
+        _spawn(base_flags | CREATE_BREAKAWAY_FROM_JOB if is_win else base_flags)
+    except OSError:
+        # 某些受限环境不允许 breakaway，退回普通脱离方式
+        _spawn(base_flags)
+
+    for _ in range(25):
+        time.sleep(1)
+        if cdp_alive():
+            print("  ✓ 调试端口已就绪")
+            _print_login_hint()
+            return 0
+
+    print("\n  ✗ 调试端口 25 秒内未就绪。")
+    print("    最常见原因：该配置目录已被另一个 Chrome 实例占用。")
+    print("    请把已打开的 HotRankChrome 窗口全部关闭后重试。")
+    return 1
+
+
+def _print_login_hint() -> None:
+    print("\n" + "=" * 56)
+    print("  请在那个 Chrome 窗口里完成登录：")
+    print("    1. 抖音     →  右上角「登录」扫码")
+    print("    2. 小红书   →  右上角「登录」扫码")
+    print("")
+    print("  登录完成后回到本窗口按任意键继续。")
+    print("  （登录态保存在独立配置目录，只需登录一次）")
+    print("=" * 56)
 
 
 def _banner(text: str) -> None:
@@ -122,4 +222,4 @@ if __name__ == "__main__":
     # 屏蔽底层库噪音，让输出聚焦在步骤上
     logging.getLogger("apscheduler").setLevel(logging.ERROR)
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    sys.exit(main())
+    sys.exit(cmd_launch() if "--launch" in sys.argv else main())
