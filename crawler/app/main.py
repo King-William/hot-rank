@@ -25,10 +25,10 @@ TZ = "Asia/Shanghai"
 
 def build_scheduler() -> BlockingScheduler:
     sched = BlockingScheduler(timezone=TZ)
-    tasks = repo.load_enabled_tasks()
+    tasks = repo.load_all_tasks()
     for t in tasks:
         if t["platform_id"] not in ADAPTERS:
-            log.info("跳过未接入平台的任务 %s (platform_id=%s)", t["task_code"], t["platform_id"])
+            log.warning("任务 %s 所属平台未接入采集实现，忽略", t["task_code"])
             continue
         try:
             trigger = CronTrigger.from_crontab(t["cron_expr"], timezone=TZ)
@@ -45,7 +45,9 @@ def build_scheduler() -> BlockingScheduler:
             coalesce=True,
             misfire_grace_time=300,
         )
-        log.info("注册任务 %-16s cron=%-14s %s", t["task_code"], t["cron_expr"], t["name"])
+        log.info("注册任务 %-16s cron=%-14s %-6s %s",
+                 t["task_code"], t["cron_expr"],
+                 "启用" if t["enabled"] else "停用(可随时开启)", t["name"])
     return sched
 
 

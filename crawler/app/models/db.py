@@ -82,6 +82,16 @@ def load_task(task_code: str) -> dict | None:
     return _parse_task(row)
 
 
+def load_all_tasks() -> list[dict]:
+    """调度器注册用：包含已停用任务。
+
+    注册全部任务、由 run_task 在运行时判断 enabled，
+    这样在后台开关任务能立刻生效，不需要重启采集进程。
+    """
+    rows = query_all("SELECT * FROM crawl_task ORDER BY id")
+    return [_parse_task(r) for r in rows]
+
+
 def load_enabled_tasks(platform_id: int | None = None) -> list[dict]:
     if platform_id is None:
         rows = query_all("SELECT * FROM crawl_task WHERE enabled=1 ORDER BY id")

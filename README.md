@@ -136,7 +136,8 @@ hot-rank/
 │   │   │   ├── normalizer.py     # 各平台 → 统一 ContentDTO（含 heat_score）
 │   │   │   └── writer.py         # 批量幂等 UPSERT（creator/content/snapshot）
 │   │   ├── models/db.py
-│   │   └── scheduler/jobs.py     # 任务编排 + 熔断 + 回调后台
+│   │   ├── scheduler/jobs.py     # 任务编排 + 熔断 + 回调后台
+│   │   └── tools/bootstrap.py    # 一键接入：登录检测 + 启用任务 + 首采
 │   └── data/raw/YYYY-MM-DD/      # 原始响应归档，接口改版后可回溯重解析
 │
 ├── server/                       # Spring Boot 3.3.5
@@ -150,7 +151,10 @@ hot-rank/
 ├── web/                          # Vue3 + Vite + Element Plus + ECharts
 │   └── src/views/{Rank,Dashboard,Task,Pool,Settings}View.vue
 │
-└── deploy/sql/                   # V1 建表 / V2 种子
+├── deploy/sql/                   # V1 建表 / V2 种子
+└── scripts/
+    ├── 开启抖音小红书采集.bat      # 一键接入（起 Chrome + 登录 + 启用 + 首采）
+    └── start-chrome-debug.bat     # 只启动带调试端口的 Chrome
 ```
 
 ---
@@ -196,57 +200,57 @@ heat_score = 0.50·log10(播放) + 0.35·log10(点赞) + 0.15·log10(评论)
 
 ---
 
-## 六、接入抖音 / 小红书（需要你手动做 3 件事）
+## 六、接入抖音 / 小红书（一键脚本）
 
 这两个平台**必须用你的真实浏览器登录态**。原因：抖音的 `a_bogus + x-secsdk-web-signature`、
 小红书的 `x-s / x-t` 签名算法都在混淆 JS 里，自造等于每周跟版本。
 本系统的做法是**连上你的 Chrome，让浏览器自己算签名**，我们再从网络响应里把 JSON 抄下来
 （`--remote-debugging-port` + CDP，Playwright 只负责连接，不启动无头浏览器）。
 
-### 第 1 步：启动带调试端口的 Chrome
+### 一键脚本（推荐）
 
-双击 `scripts/start-chrome-debug.bat`，或在命令行执行：
+双击 **`scripts\开启抖音小红书采集.bat`**，然后：
 
-```bat
-"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe" ^
-  --remote-debugging-port=9222 ^
-  --user-data-dir="%LOCALAPPDATA%\HotRankChrome" ^
-  --no-first-run --no-default-browser-check ^
-  "https://www.douyin.com/" "https://www.xiaohongshu.com/explore"
+1. 脚本自动拉起带调试端口的 Chrome，并打开抖音、小红书
+2. 你在那个窗口里**扫码登录这两个平台**，回黑窗口按任意键
+3. 脚本自动完成：登录态检测 → 启用采集任务 → 立即跑一次首采 → 打印结果
+
+成功的样子：
+
+```
+① 检查 Chrome 调试端口 (9222)
+  ✓ 端口可用
+② 检查各平台登录态
+  ✓ 抖音   已登录
+  ✓ 小红书  已登录
+③ 启用采集任务
+  ✓ 抖音   已启用 2 个任务
+  ✓ 小红书  已启用 2 个任务
+④ 立即执行一次首采（验证链路真的通）
+  ▶ 抖音 开始采集（可能需要 10~60 秒）...
+  ✓ 抖音 抓到 36 条，新增 36 条
 ```
 
-> ⚠️ **必须用独立的 `--user-data-dir`**。已经开着的 Chrome 不会重新开调试端口，
-> 直接用日常 profile 起不来。这个 profile 只需登录一次，之后长期有效。
-> ⚠️ 采集期间**不要关这个窗口**。
+脚本执行完**不需要再做任何操作**，采集调度会按 cron 继续跑。
 
-### 第 2 步：在这个窗口里登录
+> ⚠️ 采集期间**不要关闭那个 Chrome 窗口**。登录态保存在独立配置目录
+> `%LOCALAPPDATA%\HotRankChrome`，只需登录一次。
+>
+> ⚠️ **必须用独立的 `--user-data-dir`**：已经开着的 Chrome 不会重新开调试端口，
+> 用日常 profile 是起不来的。
 
-- 抖音：扫码登录
-- 小红书：扫码登录
-
-### 第 3 步：自检，通过后打开任务开关
+### 手动排查（脚本报错时用）
 
 ```bash
+# 只自检，不改任何状态
 cd crawler
 ./.venv/Scripts/python.exe -m app.main check
+
+# 也可以单独跑引导（等于脚本的第③④步）
+./.venv/Scripts/python.exe -m app.tools.bootstrap
 ```
 
-期望输出：
-
-```
-① 检查 Chrome 调试端口 ...
-   ✓ 连接成功
-② douyin
-   登录态: ✓ 已登录
-   正在试抓（约 10 秒）...
-   抓到对象: 36 个  ✓ 可用
-② xiaohongshu
-   登录态: ✓ 已登录
-   抓到对象: 30 个  ✓ 可用
-```
-
-自检通过后，到 **采集监控** 页面把 `dy_hot / dy_feed / xhs_discover / xhs_search` 四个开关打开
-（当前默认关闭，避免 Chrome 没起时刷失败日志）。
+若调试端口起不来，先关掉所有 `HotRankChrome` 窗口再重试 —— 端口被已有实例占用是最常见原因。
 
 ### 已知限制（务必知道）
 
@@ -257,7 +261,9 @@ cd crawler
 | 小红书发布时间 | 发现页/搜索的 `note_card` **通常不带时间**，这些条目会被丢弃（日志有计数）。要补齐需逐条取笔记详情，属 M3.5 |
 | 小红书浏览量 | 同上，需详情接口 |
 | 热度可比性 | 因缺播放量，热度公式改为**按可用指标重新归一分母**，避免这两个平台被系统性压低 |
-| 错误码 | Chrome 没起时错误码为 `CHROME_OFFLINE`，与真实采集失败区分开 |
+| Chrome 未启动 | 任务直接**跳过**且不记失败日志；错误码 `CHROME_OFFLINE` 只在真正请求失败时出现 |
+| 在后台开关任务 | 立即生效（调度器注册了全部任务，运行时判断 `enabled`），无需重启采集端 |
+
 
 ---
 
