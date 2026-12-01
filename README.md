@@ -76,13 +76,17 @@
 mysql -uroot -proot123456 -P3307 -h127.0.0.1 \
   -e "CREATE DATABASE IF NOT EXISTS hot_rank DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 
-# 建表 + 种子数据（必须带 utf8mb4，否则中文报 Data too long）
+# 建表 + 种子数据（必须带 utf8mb4，否则中文报 Data too long / 注释乱码）
 MB="/f/workspace/java/class-manager/.tools/mysql-8.0.28-winx64/bin"
 "$MB/mysql.exe" -uroot -proot123456 -P3307 -h127.0.0.1 --default-character-set=utf8mb4 \
   hot_rank < deploy/sql/V1__schema.sql
 "$MB/mysql.exe" -uroot -proot123456 -P3307 -h127.0.0.1 --default-character-set=utf8mb4 \
   hot_rank < deploy/sql/V2__seed.sql
 ```
+
+> 表/字段注释若已变成「骞冲彴瀛楀吀」这类乱码，说明当初导入时漏了 `--default-character-set=utf8mb4`。
+> 乱码不可逆（字节已丢失），需按 schema 文件重新 ALTER：
+> `./.venv/Scripts/python.exe -m app.tools.fix_comments`
 
 ### 2. 启动采集端
 

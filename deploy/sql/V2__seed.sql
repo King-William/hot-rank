@@ -1,6 +1,9 @@
 -- ============================================================
 -- 种子数据 V2
 -- ============================================================
+-- 与 V1 相同：务必以 utf8mb4 导入，否则中文（平台名/分区名）会变乱码
+--   mysql --default-character-set=utf8mb4 -u root -p < V2__seed.sql
+SET NAMES utf8mb4;
 
 INSERT INTO platform (id, code, name, has_view, content_type, theme_color, sort_no, enabled) VALUES
   (1, 'bilibili',    'B站',    1, 1, '#FB7299', 10, 1),
