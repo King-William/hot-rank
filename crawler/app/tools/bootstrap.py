@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from app.core.browser import CdpError, cdp_session
+from app.core.browser import CdpError, browser_info, cdp_session, is_headless
 from app.models import db as repo
 from app.scheduler.jobs import cdp_alive, run_task
 
@@ -55,7 +55,12 @@ def cmd_launch() -> int:
     print("=" * 56)
 
     if cdp_alive():
-        print("\n  调试端口 9222 已在运行，直接复用现有浏览器。")
+        info = browser_info()
+        if is_headless(info):
+            print(f"\n  ✗ 调试端口被无界面浏览器（{info.get('Browser')}）占用。")
+            print("    它没有登录态，复用只会得到空数据。请先结束该进程再重跑。")
+            return 1
+        print(f"\n  调试端口 9222 已在运行（{info.get('Browser') or '未知版本'}），直接复用现有浏览器。")
         _print_login_hint()
         return 0
 
@@ -143,7 +148,16 @@ def main() -> int:
         print("\n  请先双击 scripts\\start-chrome-debug.bat 启动 Chrome，")
         print("  在那个窗口里登录抖音和小红书，然后重新运行本脚本。")
         return 1
-    print("  ✓ 端口可用")
+
+    info = browser_info()
+    if is_headless(info):
+        print(f"  ✗ 端口被一个无界面浏览器占用: {info.get('Browser')}")
+        print("\n  这是之前自动化工具残留的 headless Chrome —— 它没有任何登录态，")
+        print("  小红书必然抓不到数据，抖音也只会拿到零散推荐。请先结束它再重跑：")
+        print(r'    taskkill /F /IM chrome.exe   （会关闭你所有 Chrome，请自行保存页面）')
+        print("  或只结束占端口的那个进程后，重新运行本脚本。")
+        return 1
+    print(f"  ✓ 端口可用（{info.get('Browser') or '未知版本'}）")
 
     # ---------- 2. 登录态 ----------
     _banner("② 检查各平台登录态")

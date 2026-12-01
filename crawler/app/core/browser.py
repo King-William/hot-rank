@@ -10,6 +10,7 @@
 """
 import json
 import logging
+import os
 import time
 from contextlib import contextmanager
 from typing import Any, Callable
@@ -18,11 +19,27 @@ from playwright.sync_api import sync_playwright
 
 log = logging.getLogger(__name__)
 
-DEFAULT_ENDPOINT = "http://127.0.0.1:9222"
+# 可用环境变量覆盖，便于本机自测（不影响用户默认的 9222）
+DEFAULT_ENDPOINT = os.environ.get("CDP_ENDPOINT", "http://127.0.0.1:9222")
+
+
+def endpoint_port(endpoint: str = DEFAULT_ENDPOINT) -> int:
+    try:
+        return int(endpoint.rstrip("/").rsplit(":", 1)[-1])
+    except ValueError:
+        return 9222
 
 
 class CdpError(Exception):
     pass
+
+
+class LoginWallError(CdpError):
+    """页面被重定向到登录页 / 风控验证页 —— 需要人工登录，重试无用。"""
+
+
+# 被重定向到这些路径说明是登录墙或风控验证，而不是"没数据"
+_LOGIN_HINTS = ("/login", "/passport/", "/website-login", "captcha", "/verify")
 
 
 class CdpSession:
@@ -64,6 +81,14 @@ class CdpSession:
         return self._browser.contexts[0]
 
     def open(self, url: str, timeout: int = 30000):
+        # 复用同一个标签页：否则每次 open 都会在用户浏览器里堆一个新 tab
+        if self._page is not None and not self._page.is_closed():
+            try:
+                self._page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+                return self._page
+            except Exception as e:  # noqa: BLE001
+                log.warning("打开页面超时/失败(继续尝试抓取): %s | %s", url, e)
+                return self._page
         self._page = self.context.new_page()
         try:
             self._page.goto(url, wait_until="domcontentloaded", timeout=timeout)
@@ -161,7 +186,54 @@ def cdp_session(endpoint: str = DEFAULT_ENDPOINT):
         yield s
 
 
+def is_login_wall(url: str | None) -> bool:
+    """当前 URL 是否已经是登录页/风控页。
+
+    很重要：未登录时小红书会 302 到 /login，抖音搜索会出现验证码。
+    这种情况抓到 0 条不是"没数据"，而是"没登录"，必须报错而不是静默成功。
+    """
+    if not url:
+        return False
+    low = url.lower()
+    return any(h in low for h in _LOGIN_HINTS)
+
+
+def assert_logged_in(page, platform: str) -> None:
+    """打开页面后调用；命中登录墙直接抛错，避免上层把 0 条当成正常空结果。"""
+    url = page.url
+    if is_login_wall(url):
+        raise LoginWallError(
+            f"{platform} 未登录或登录态已失效（被重定向到 {url.split('?')[0]}）。"
+            f"请在带调试端口的 Chrome 窗口里重新登录 {platform} 后再跑。"
+        )
+
+
+def browser_info(endpoint: str = DEFAULT_ENDPOINT, timeout: float = 2.0) -> dict:
+    """读取调试端口上浏览器的版本信息，用于识别"占着端口但不是你那个 Chrome"。
+
+    典型坑：之前跑过自动化工具，残留一个 headless Chrome 占着 9222，
+    一键接入脚本看到"端口已开"就直接复用，结果没有任何登录态 ——
+    小红书永远抓不到数据，且从日志上完全看不出原因。
+    """
+    import urllib.request
+
+    url = endpoint.rstrip("/") + "/json/version"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+            return json.loads(resp.read().decode("utf-8", "ignore"))
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
+def is_headless(info: dict) -> bool:
+    """/json/version 里 Browser 字段不带 headless，真实标识在 User-Agent 里。"""
+    info = info or {}
+    text = f"{info.get('Browser', '')} {info.get('User-Agent', '')}".lower()
+    return "headless" in text
+
+
 def dump(obj: Any) -> str:
+
     try:
         return json.dumps(obj, ensure_ascii=False)[:400]
     except Exception:  # noqa: BLE001

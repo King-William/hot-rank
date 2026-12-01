@@ -17,7 +17,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from app.core.log import setup_logging
 from app.models import db as repo
-from app.scheduler.jobs import ADAPTERS, run_task
+from app.scheduler.jobs import ADAPTERS, CDP_PORT, cdp_alive, run_task
 
 log = logging.getLogger(__name__)
 TZ = "Asia/Shanghai"
@@ -53,17 +53,17 @@ def build_scheduler() -> BlockingScheduler:
 
 def cmd_list() -> None:
     rows = repo.query_all(
-        """SELECT t.task_code, t.name, t.cron_expr, t.enabled, p.code AS platform,
-                  t.last_run_at, t.last_status
+        """SELECT t.task_code, t.name, t.cron_expr, t.enabled, t.platform_id,
+                  p.code AS platform, t.last_run_at, t.last_status
              FROM crawl_task t JOIN platform p ON p.id = t.platform_id
             ORDER BY t.platform_id, t.id"""
     )
-    print(f"{'任务':<18}{'平台':<12}{'cron':<16}{'启用':<6}{'上次状态':<12}上次运行")
+    print(f"{'任务':<18}{'平台':<12}{'cron':<16}{'启用':<6}{'状态':<12}上次运行")
     for r in rows:
-        supported = "✓" if (r["platform"] == "bilibili") else "-"
+        supported = "✓" if r["platform_id"] in ADAPTERS else "×"
         print(
             f"{r['task_code']:<18}{r['platform']:<12}{r['cron_expr']:<16}"
-            f"{('是' if r['enabled'] else '否') + supported:<6}"
+            f"{(('是' if r['enabled'] else '否') + supported):<6}"
             f"{(r['last_status'] or '-'):<12}{r['last_run_at'] or '-'}"
         )
 
@@ -99,39 +99,66 @@ def _trigger_poller(stop_event) -> None:
 
 
 def cmd_check() -> None:
-    """自检：Chrome 调试端口是否可达、各平台是否已登录、能否真的抓到数据。"""
-    from app.core.browser import CdpError, capture_responses, cdp_session
+    """自检：Chrome 调试端口是否可达、是否装了有头浏览器、各平台是否已登录、能否真抓到数据。"""
+    from app.core.browser import (
+        CdpError,
+        LoginWallError,
+        assert_logged_in,
+        browser_info,
+        capture_responses,
+        cdp_session,
+        is_headless,
+    )
 
     targets = [
-        ("douyin", "https://www.douyin.com/", "sessionid", "aweme_id"),
-        ("xiaohongshu", "https://www.xiaohongshu.com/explore", "web_session", "note_card"),
+        ("抖音", "https://www.douyin.com/", ("sessionid", "sessionid_ss"), "aweme_id"),
+        ("小红书", "https://www.xiaohongshu.com/explore", ("web_session",), "note_card"),
     ]
 
     print("① 检查 Chrome 调试端口 ...")
+    if not cdp_alive():
+        print(f"   ✗ 端口 {CDP_PORT} 未开启")
+        print("\n   请先运行 scripts/start-chrome-debug.bat 启动带调试端口的 Chrome，")
+        print("   并在该窗口里登录 抖音 / 小红书，然后重试。")
+        return
+
+    info = browser_info()
+    print(f"   ✓ 连接成功：{info.get('Browser') or '未知版本'}")
+    if is_headless(info):
+        print("   ✗ 这是个无界面（headless）浏览器，没有任何登录态，小红书必定抓不到数据。")
+        print("     请结束该进程后，用 scripts/start-chrome-debug.bat 重新启动有界面的 Chrome。")
+        return
+
     try:
         with cdp_session() as s:
-            print("   ✓ 连接成功")
-            for name, url, cookie_key, item_key in targets:
+            for name, url, cookie_keys, item_key in targets:
                 ck = s.cookies(url)
-                logged = bool(ck.get(cookie_key) or ck.get(cookie_key + "_ss"))
+                logged = any(ck.get(k) for k in cookie_keys)
                 print(f"\n② {name}")
-                print(f"   登录态: {'✓ 已登录' if logged else '✗ 未登录（请在浏览器中登录该平台）'}")
+                print(f"   登录态: {'✓ 已登录' if logged else '✗ 未登录（请在浏览器中扫码登录）'}")
                 if not logged:
                     continue
-                print(f"   正在试抓（约 10 秒）...")
+                print("   正在试抓（约 10 秒）...")
                 page = s.open(url)
+                try:
+                    assert_logged_in(page, name)
+                except LoginWallError as e:
+                    print(f"   ✗ {e}")
+                    print("     → 登录态已失效（cookie 还在但服务端不认），需要重新扫码登录。")
+                    continue
                 items = capture_responses(
                     page,
-                    url_keywords=("/aweme/", "/api/sns/") if name == "douyin" else ("/api/sns/",),
+                    url_keywords=("/aweme/", "/channel/hotspot") if name == "抖音" else ("/api/sns/",),
                     item_key=item_key,
                     scrolls=1,
                     settle_ms=4000,
                 )
-                print(f"   抓到对象: {len(items)} 个" + ("  ✓ 可用" if items else "  ⚠ 为 0，可能被风控"))
+                if items:
+                    print(f"   抓到对象: {len(items)} 个  ✓ 可用")
+                else:
+                    print("   抓到对象: 0 个  ⚠ 可能被风控 / 页面结构变更 / 需要过滑块验证")
     except CdpError as e:
         print(f"   ✗ {e}")
-        print("\n请先运行 scripts/start-chrome-debug.bat 启动带调试端口的 Chrome，")
-        print("并在该窗口里登录 抖音 / 小红书，然后重试。")
 
 
 def cmd_serve() -> None:

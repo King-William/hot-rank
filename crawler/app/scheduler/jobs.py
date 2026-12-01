@@ -8,8 +8,9 @@ from datetime import datetime, timedelta
 import httpx
 
 from app.config import settings
-from app.core.browser import CdpError
+from app.core.browser import CdpError, LoginWallError, browser_info, endpoint_port, is_headless
 from app.models import db as repo
+from app.pipeline.filters import apply_quality_filters, describe_filters
 from app.pipeline.writer import save_contents
 from app.sources.base import SourceAdapter
 from app.sources.self_crawl.bilibili import BilibiliSource
@@ -30,13 +31,14 @@ _instances: dict[int, SourceAdapter] = {}
 # 简易熔断：task_code -> 打开截止时间
 # 依赖 Chrome 调试端口的平台
 CDP_PLATFORMS = {2, 3}
-CDP_PORT = 9222
+CDP_PORT = endpoint_port()
 
 # task_code -> 打开截止时间（熔断）
 _breaker: dict[str, datetime] = {}
 _BREAKER_SECONDS = 1800
 _FAIL_THRESHOLD = 3
 _fail_counts: dict[str, int] = {}
+_headless_warned = False
 
 
 def cdp_alive(port: int = CDP_PORT) -> bool:
@@ -78,6 +80,7 @@ def _notify_server(task_code: str, items_new: int, items_updated: int) -> None:
 
 def run_task(task_code: str, force: bool = False) -> dict:
     """执行一个采集任务，返回统计信息。"""
+    global _headless_warned
     task = repo.load_task(task_code)
     if not task:
         raise ValueError(f"任务不存在: {task_code}")
@@ -94,6 +97,18 @@ def run_task(task_code: str, force: bool = False) -> dict:
         )
         return {"task": task_code, "skipped": "chrome_offline"}
 
+    # 端口通不代表能登录：headless 残留进程会占着 9222 但没有登录态
+    if platform_id in CDP_PLATFORMS and not _headless_warned:
+        info = browser_info()
+        if is_headless(info):
+            log.warning(
+                "调试端口上运行的是无界面浏览器（%s），它没有任何登录态："
+                "抖音搜索/小红书会拿不到数据。请改用 scripts/start-chrome-debug.bat "
+                "启动有界面的 Chrome 并登录。",
+                info.get("Browser") or info.get("User-Agent"),
+            )
+            _headless_warned = True
+
     until = _breaker.get(task_code)
     if until and datetime.now() < until:
         log.warning("任务 %s 处于熔断期，跳过（解除时间 %s）", task_code, until)
@@ -109,13 +124,29 @@ def run_task(task_code: str, force: bool = False) -> dict:
     try:
         adapter = _adapter(platform_id, float(task["qps_limit"] or 2.0))
         items = adapter.handle(task)
+        # 入库前按任务配置的阈值过滤：抖音/小红书原始数据里混着推荐流和历史内容，
+        # 不过滤就会出现"1 万赞也上榜"甚至 2021 年的老视频。
+        params = task.get("params_json") or {}
+        items, fstats = apply_quality_filters(items, params)
+        if fstats["total"] != fstats["kept"]:
+            log.info(
+                "质量过滤(%s): 原始 %d → 保留 %d（超期 %d / 点赞不足 %d / 播放不足 %d / 评论不足 %d）",
+                describe_filters(params) or "未设阈值",
+                fstats["total"], fstats["kept"], fstats["dropped_age"],
+                fstats["dropped_like"], fstats["dropped_view"], fstats["dropped_comment"],
+            )
         if not items:
             status = "PARTIAL"
             error_code = "EMPTY"
-            error_msg = "未采集到任何数据"
+            error_msg = "过滤后无数据" if fstats["total"] else "未采集到任何数据"
+            if fstats["total"]:
+                error_msg += f"（原始 {fstats['total']} 条，阈值 {describe_filters(params)}）"
     except NotImplementedError as e:
         status, error_code, error_msg = "FAILED", "NOT_IMPLEMENTED", str(e)
         log.warning(str(e))
+    except LoginWallError as e:
+        status, error_code, error_msg = "FAILED", "LOGIN_REQUIRED", str(e)[:900]
+        log.error("任务 %s 需要登录: %s", task_code, e)
     except Exception as e:  # noqa: BLE001
         status = "FAILED"
         if isinstance(e, CdpError):

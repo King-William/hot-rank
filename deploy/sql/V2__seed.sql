@@ -44,12 +44,13 @@ INSERT INTO crawl_task (task_code, platform_id, task_type, name, cron_expr, para
   ('bili_search',   1, 'SEARCH', 'B站关键词搜索',   '20 */4 * * *', '{"pages":2,"page_size":30,"windows":["D1","D3","D5","D7","D30","Q_CUR","Q_PRE","Y_CUR","Y_PRE"]}', 1.50, 700, 2, 1)
 ON DUPLICATE KEY UPDATE name = VALUES(name), cron_expr = VALUES(cron_expr), params_json = VALUES(params_json);
 
--- 抖音 / 小红书（占位，待 M2/M3 接入后启用）
+-- 抖音 / 小红书（CDP 采集，需要登录态；阈值见 V3 注释）
 INSERT INTO crawl_task (task_code, platform_id, task_type, name, cron_expr, params_json, qps_limit, page_interval_ms, max_pages, enabled) VALUES
-  ('dy_hot',        2, 'HOT',    '抖音热榜',        '*/30 * * * *', '{}', 1.00, 3000, 1, 0),
-  ('dy_feed',       2, 'RANK',   '抖音推荐流',      '0 */2 * * *',  '{"scroll":8}', 0.50, 3000, 8, 0),
-  ('xhs_discover',  3, 'RANK',   '小红书发现页',    '0 */4 * * *',  '{"channels":6}', 0.50, 5000, 6, 0),
-  ('xhs_search',    3, 'SEARCH', '小红书搜索',      '0 */8 * * *',  '{"pages":4}', 0.50, 5000, 4, 0)
+  ('dy_hot',        2, 'HOT',    '抖音热点视频流',  '*/30 * * * *', '{"scroll":12,"max_age_days":7,"min_like":50000}', 1.00, 3000, 1, 1),
+  ('dy_feed',       2, 'RANK',   '抖音热榜备用采集', '0 */2 * * *',  '{"scroll":8,"max_age_days":7,"min_like":50000}', 0.50, 3000, 8, 0),
+  ('dy_search',     2, 'SEARCH', '抖音热词搜索',    '20 */4 * * *', '{"scroll":4,"keyword_limit":8,"max_age_days":7,"min_like":50000}', 0.50, 3000, 4, 0),
+  ('xhs_discover',  3, 'RANK',   '小红书发现页',    '0 */4 * * *',  '{"scroll":6,"max_age_days":7,"min_like":10000,"detail_limit":20}', 0.50, 5000, 6, 0),
+  ('xhs_search',    3, 'SEARCH', '小红书搜索',      '0 */8 * * *',  '{"scroll":4,"keyword_limit":6,"max_age_days":7,"min_like":10000,"detail_limit":20}', 0.50, 5000, 4, 0)
 ON DUPLICATE KEY UPDATE name = VALUES(name), cron_expr = VALUES(cron_expr), params_json = VALUES(params_json);
 
 -- B站搜索关键词池（决定"近 N 天新爆款"的覆盖范围，按需增删）
