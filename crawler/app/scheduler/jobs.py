@@ -1,5 +1,6 @@
 """任务编排：取任务 -> 选数据源 -> 采集 -> 归一化 -> 写库 -> 记日志 -> 通知后台重算。"""
 import logging
+import socket
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -27,10 +28,24 @@ ADAPTERS: dict[int, type[SourceAdapter]] = {
 _instances: dict[int, SourceAdapter] = {}
 
 # 简易熔断：task_code -> 打开截止时间
+# 依赖 Chrome 调试端口的平台
+CDP_PLATFORMS = {2, 3}
+CDP_PORT = 9222
+
+# task_code -> 打开截止时间（熔断）
 _breaker: dict[str, datetime] = {}
 _BREAKER_SECONDS = 1800
 _FAIL_THRESHOLD = 3
 _fail_counts: dict[str, int] = {}
+
+
+def cdp_alive(port: int = CDP_PORT) -> bool:
+    """探测 Chrome 调试端口是否可用（1 秒超时）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+            return True
+    except OSError:
+        return False
 
 
 def _adapter(platform_id: int, qps: float) -> SourceAdapter:
@@ -68,6 +83,16 @@ def run_task(task_code: str, force: bool = False) -> dict:
         raise ValueError(f"任务不存在: {task_code}")
     if not task["enabled"] and not force:
         return {"task": task_code, "skipped": "disabled"}
+    platform_id = task["platform_id"]
+
+    # Chrome 没开时直接跳过，不写失败日志（否则每 30 分钟刷一条噪音）
+    if platform_id in CDP_PLATFORMS and not cdp_alive():
+        log.warning(
+            "任务 %s 跳过：Chrome 调试端口 %d 未开启。请运行 scripts/start-chrome-debug.bat "
+            "并登录后再试（可用 python -m app.main check 自检）",
+            task_code, CDP_PORT,
+        )
+        return {"task": task_code, "skipped": "chrome_offline"}
 
     until = _breaker.get(task_code)
     if until and datetime.now() < until:
@@ -76,7 +101,6 @@ def run_task(task_code: str, force: bool = False) -> dict:
 
     trace_id = uuid.uuid4().hex[:16]
     log_id = repo.create_crawl_log(task, trace_id)
-    platform_id = task["platform_id"]
     started = time.monotonic()
     status, error_code, error_msg = "SUCCESS", None, None
     items = []
