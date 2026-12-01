@@ -19,6 +19,7 @@ from app.core.browser import (
     CdpError,
     LoginWallError,
     assert_logged_in,
+    capture_first_json,
     capture_responses,
     cdp_session,
     is_login_wall,
@@ -58,6 +59,25 @@ class XiaohongshuSource(SourceAdapter):
 
     # ---------- 采集 ----------
 
+    def _ensure_online_login(self, page) -> None:
+        """确认服务端真的认这个登录态。
+
+        cookie 里有 web_session 不代表有效：过期后页面会弹扫码框，
+        feed 接口一条都不返回。这里用页面自己发的 user/me 判断，
+        `data.guest == true` 就是游客，必须让用户重新登录。
+        """
+        data = capture_first_json(
+            page, ("/api/sns/web/v2/user/me", "/api/sns/web/v1/user/me"), timeout_ms=9000
+        )
+        if not data:
+            return  # 没抓到就不下结论，交给后面的"抓到 0 条"分支
+        payload = data.get("data") or {}
+        if payload.get("guest") is True or data.get("success") is False:
+            raise LoginWallError(
+                "小红书登录态已失效：cookie 还在，但服务端把你当游客（页面已弹扫码框）。"
+                "请在那个 Chrome 窗口里重新扫码登录小红书，然后重跑。"
+            )
+
     def _search(self, params: dict) -> list[ContentDTO]:
         keywords = [
             r["keyword"]
@@ -84,11 +104,15 @@ class XiaohongshuSource(SourceAdapter):
                 log.warning("小红书未登录（缺少 web_session），发现页会跳登录页")
 
             last_page = None
+            first = True
             for url in urls:
                 page = s.open(url)
                 last_page = page
                 # 关键：跳登录页时立刻报错，别让上层把"没登录"记成"没数据"
                 assert_logged_in(page, "小红书")
+                if first:
+                    self._ensure_online_login(page)
+                    first = False
                 raw_items = capture_responses(
                     page,
                     url_keywords=NOTE_URL_KEYS,

@@ -232,6 +232,39 @@ def is_headless(info: dict) -> bool:
     return "headless" in text
 
 
+def capture_first_json(page, url_keywords: tuple[str, ...], timeout_ms: int = 9000) -> dict | None:
+    """等第一个命中 url_keywords 的 JSON 响应并返回其内容（没有则 None）。
+
+    用途：光看 cookie 存在不代表登录有效（小红书 web_session 过期后 cookie 还在，
+    页面却弹扫码框）。这里直接读页面自己发的 user/me 请求的返回，
+    用 `data.guest` 判断服务端认不认这个登录态。
+    """
+    box: list[dict] = []
+
+    def on_response(resp):
+        try:
+            if url_keywords and not any(k in resp.url for k in url_keywords):
+                return
+            if "json" not in (resp.headers or {}).get("content-type", ""):
+                return
+            box.append(resp.json())
+        except Exception:  # noqa: BLE001
+            pass
+
+    page.on("response", on_response)
+    try:
+        waited = 0
+        while waited < timeout_ms and not box:
+            page.wait_for_timeout(500)
+            waited += 500
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:  # noqa: BLE001
+            pass
+    return box[0] if box else None
+
+
 def dump(obj: Any) -> str:
 
     try:
