@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.hotrank.module.rank.mapper.RankMapper">
+
+    <!-- ==================== 批次 ==================== -->
+
+    <insert id="insertBatch" useGeneratedKeys="true" keyProperty="id"
+            parameterType="com.hotrank.module.rank.dto.BatchVO">
+        INSERT INTO rank_batch (biz_date, trigger_type, status, row_count, started_at, remark)
+        VALUES (#{bizDate}, #{triggerType}, 'RUNNING', 0, NOW(3), #{remark})
+    </insert>
+
+    <update id="updateBatchSuccess">
+        UPDATE rank_batch
+           SET status = 'SUCCESS',
+               row_count = #{rowCount},
+               finished_at = NOW(3),
+               duration_ms = #{durationMs}
+         WHERE id = #{id}
+    </update>
+
+    <update id="updateBatchFailed">
+        UPDATE rank_batch
+           SET status = 'FAILED',
+               finished_at = NOW(3),
+               duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, NOW(3)) / 1000,
+               remark = #{remark}
+         WHERE id = #{id}
+    </update>
+
+    <select id="selectBatch" resultType="com.hotrank.module.rank.dto.BatchVO">
+        SELECT id, biz_date, trigger_type, status, row_count, started_at, finished_at, duration_ms, remark
+          FROM rank_batch
+         WHERE id = #{id}
+    </select>
+
+    <select id="selectLatestSuccessBatchId" resultType="java.lang.Long">
+        SELECT id FROM rank_batch WHERE status = 'SUCCESS' ORDER BY id DESC LIMIT 1
+    </select>
+
+    <select id="selectRecentBatches" resultType="com.hotrank.module.rank.dto.BatchVO">
+        SELECT id, biz_date, trigger_type, status, row_count, started_at, finished_at, duration_ms, remark
+          FROM rank_batch
+         ORDER BY id DESC
+         LIMIT #{limit}
+    </select>
+
+    <select id="selectLatestBizDate" resultType="java.time.LocalDate">
+        SELECT MAX(biz_date) FROM rank_batch WHERE status = 'SUCCESS'
+    </select>
+
+    <delete id="deleteResultByBatch">
+        DELETE FROM rank_result WHERE batch_id = #{batchId}
+    </delete>
+
+    <delete id="deleteBatchOlderThan">
+        DELETE b FROM rank_batch b
+         WHERE b.id NOT IN (
+               SELECT id FROM (
+                   SELECT id FROM rank_batch ORDER BY id DESC LIMIT #{keep}
+               ) t
+         )
+    </delete>
+
+    <!-- ==================== 重算：平台总榜（每平台 × 全部分区 × 每维度） ==================== -->
+
+    <insert id="insertPlatformRanks">
+        INSERT INTO rank_result
+            (batch_id, window_code, metric_code, platform_scope, category_code,
+             rank_no, content_id, metric_value, view_count, like_count, comment_count, heat_score)
+        SELECT #{batchId}, t.window_code, t.metric_code, t.platform_scope, 'ALL',
+               t.rn, t.content_id, t.metric_value, t.view_count, t.like_count, t.comment_count, t.heat_score
+          FROM (
+            SELECT w.window_code,
+                   m.metric_code,
+                   p.code AS platform_scope,
+                   c.id   AS content_id,
+                   CASE m.metric_code
+                        WHEN 'VIEW'    THEN c.view_count
+                        WHEN 'LIKE'    THEN c.like_count
+                        ELSE c.comment_count
+                   END AS metric_value,
+                   c.view_count, c.like_count, c.comment_count, c.heat_score,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY w.window_code, m.metric_code, p.code
+                       ORDER BY CASE m.metric_code
+                                     WHEN 'VIEW'    THEN c.view_count
+                                     WHEN 'LIKE'    THEN c.like_count
+                                     ELSE c.comment_count
+                                END DESC,
+                                c.id ASC
+                   ) AS rn
+              FROM content c
+              JOIN platform p ON p.id = c.platform_id
+              JOIN (
+                <foreach collection="windows" item="w" separator=" UNION ALL ">
+                    SELECT #{w.code} AS window_code, #{w.start} AS start_dt, #{w.end} AS end_dt
+                </foreach>
+              ) w ON c.publish_time &gt;= w.start_dt AND c.publish_time &lt; w.end_dt
+              CROSS JOIN (
+                    SELECT 'VIEW' AS metric_code
+                    UNION ALL SELECT 'LIKE'
+                    UNION ALL SELECT 'COMMENT'
+              ) m
+             WHERE c.is_deleted = 0
+               AND CASE m.metric_code
+                        WHEN 'VIEW'    THEN c.view_count
+                        WHEN 'LIKE'    THEN c.like_count
+                        ELSE c.comment_count
+                   END IS NOT NULL
+          ) t
+         WHERE t.rn &lt;= #{topN}
+    </insert>
+
+    <!-- ==================== 重算：跨平台综合热榜（用对数热度，避免量纲碾压） ==================== -->
+
+    <insert id="insertCrossPlatformRanks">
+        INSERT INTO rank_result
+            (batch_id, window_code, metric_code, platform_scope, category_code,
+             rank_no, content_id, metric_value, view_count, like_count, comment_count, heat_score)
+        SELECT #{batchId}, t.window_code, 'HEAT', 'ALL', 'ALL',
+               t.rn, t.content_id, t.metric_value, t.view_count, t.like_count, t.comment_count, t.heat_score
+          FROM (
+            SELECT w.window_code,
+                   c.id AS content_id,
+                   CAST(ROUND(c.heat_score * 100) AS SIGNED) AS metric_value,
+                   c.view_count, c.like_count, c.comment_count, c.heat_score,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY w.window_code
+                       ORDER BY c.heat_score DESC, c.id ASC
+                   ) AS rn
+              FROM content c
+              JOIN (
+                <foreach collection="windows" item="w" separator=" UNION ALL ">
+                    SELECT #{w.code} AS window_code, #{w.start} AS start_dt, #{w.end} AS end_dt
+                </foreach>
+              ) w ON c.publish_time &gt;= w.start_dt AND c.publish_time &lt; w.end_dt
+             WHERE c.is_deleted = 0
+               AND c.heat_score IS NOT NULL
+          ) t
+         WHERE t.rn &lt;= #{topN}
+    </insert>
+
+    <!-- ==================== 查询 ==================== -->
+
+    <sql id="rankWhere">
+        rr.batch_id = #{batchId}
+        AND rr.window_code = #{window}
+        AND rr.metric_code = #{metric}
+        AND rr.platform_scope = #{platform}
+        AND rr.category_code = #{category}
+    </sql>
+
+    <select id="selectRankList" resultType="com.hotrank.module.rank.dto.RankItemVO">
+        SELECT rr.rank_no      AS rankNo,
+               rr.content_id   AS contentId,
+               p.code          AS platform,
+               p.name          AS platformName,
+               c.title         AS title,
+               c.cover_url     AS coverUrl,
+               c.content_url   AS contentUrl,
+               c.creator_name  AS creatorName,
+               c.creator_id    AS creatorId,
+               c.category_code AS categoryCode,
+               c.category_name AS categoryName,
+               c.publish_time  AS publishTime,
+               c.duration_sec  AS durationSec,
+               c.suspect_flag  AS suspectFlag,
+               rr.metric_code  AS metricCode,
+               rr.metric_value AS metricValue,
+               rr.view_count   AS viewCount,
+               rr.like_count   AS likeCount,
+               rr.comment_count AS commentCount,
+               rr.heat_score   AS heatScore
+          FROM rank_result rr
+          JOIN content c  ON c.id = rr.content_id
+          JOIN platform p ON p.id = c.platform_id
+         WHERE <include refid="rankWhere"/>
+         ORDER BY rr.rank_no ASC
+         LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="countRankList" resultType="java.lang.Long">
+        SELECT COUNT(*)
+          FROM rank_result rr
+         WHERE <include refid="rankWhere"/>
+    </select>
+
+    <select id="selectPreviousRanks" resultType="com.hotrank.module.rank.dto.RankItemVO">
+        SELECT rr.content_id AS contentId, rr.rank_no AS rankNo
+          FROM rank_result rr
+         WHERE <include refid="rankWhere"/>
+    </select>
+
+    <select id="selectTop" resultType="com.hotrank.module.rank.dto.RankItemVO">
+        SELECT rr.rank_no      AS rankNo,
+               rr.content_id   AS contentId,
+               p.code          AS platform,
+               p.name          AS platformName,
+               c.title         AS title,
+               c.cover_url     AS coverUrl,
+               c.content_url   AS contentUrl,
+               c.creator_name  AS creatorName,
+               c.publish_time  AS publishTime,
+               rr.metric_code  AS metricCode,
+               rr.metric_value AS metricValue,
+               rr.view_count   AS viewCount,
+               rr.like_count   AS likeCount,
+               rr.comment_count AS commentCount,
+               rr.heat_score   AS heatScore
+          FROM rank_result rr
+          JOIN content c  ON c.id = rr.content_id
+          JOIN platform p ON p.id = c.platform_id
+         WHERE rr.batch_id = #{batchId}
+           AND rr.window_code = #{window}
+           AND rr.metric_code = #{metric}
+           AND rr.platform_scope = #{platform}
+           AND rr.category_code = 'ALL'
+         ORDER BY rr.rank_no ASC
+         LIMIT #{limit}
+    </select>
+
+    <select id="selectCoverage" resultType="java.util.Map">
+        SELECT rr.platform_scope AS platform, COUNT(*) AS cnt, MAX(rr.rank_no) AS maxRank
+          FROM rank_result rr
+         WHERE rr.batch_id = #{batchId}
+           AND rr.window_code = #{window}
+           AND rr.metric_code = 'LIKE'
+           AND rr.category_code = 'ALL'
+         GROUP BY rr.platform_scope
+    </select>
+
+</mapper>

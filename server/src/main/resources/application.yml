@@ -1,0 +1,44 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: hot-rank-server
+  datasource:
+    # 非本机部署请用环境变量覆盖：DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3307}/${DB_NAME:hot_rank}?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true&allowMultiQueries=false
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:root123456}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 4
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+  mapper-locations: classpath*:mapper/**/*.xml
+  global-config:
+    banner: false
+
+hotrank:
+  # Python 采集端回调鉴权
+  internal-token: hot-rank-internal
+  # 每日兜底重算
+  recalc-cron: "0 30 2 * * ?"
+  # 采集完成后 debounce 秒数
+  debounce-seconds: 300
+  # 榜单保留批次数量（更早的清理）
+  keep-batches: 7
+  # 单榜最大条数
+  top-n: 100
+
+logging:
+  level:
+    root: INFO
+    com.hotrank: INFO

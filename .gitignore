@@ -1,0 +1,32 @@
+# ===== 依赖 / 构建产物 =====
+node_modules/
+dist/
+target/
+.venv/
+__pycache__/
+*.py[cod]
+*.class
+*.jar
+
+# ===== 运行时产物 =====
+# 采集原始响应归档（体积大，本地保留即可）
+crawler/data/
+crawler/logs/
+*.log
+
+# ===== 敏感配置 =====
+# .env 含数据库密码，绝不入库；模板见 crawler/.env.example
+.env
+.env.local
+*.pem
+*.key
+
+# ===== 编辑器 / 系统 =====
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ===== 本地工具 =====
+.workbuddy/

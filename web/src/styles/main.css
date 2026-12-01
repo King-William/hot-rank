@@ -1,0 +1,105 @@
+:root {
+  --hr-bg: #0d1117;
+  --hr-panel: #161b22;
+  --hr-panel-2: #1c2129;
+  --hr-border: #262d38;
+  --hr-text: #e6edf3;
+  --hr-text-dim: #8b949e;
+  --hr-accent: #ff4d4f;
+  --hr-accent-2: #ffb020;
+  --hr-up: #ff4d4f;
+  --hr-down: #2ea043;
+
+  --el-color-primary: #ff4d4f;
+  --el-bg-color: #161b22;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--hr-bg);
+  color: var(--hr-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-size: 14px;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #2f3742;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hr-card {
+  background: var(--hr-panel);
+  border: 1px solid var(--hr-border);
+  border-radius: 10px;
+}
+
+.hr-page-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.hr-page-sub {
+  color: var(--hr-text-dim);
+  font-size: 12px;
+  margin: 0 0 18px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* Element Plus 深色微调 */
+.el-card,
+.el-table,
+.el-table tr,
+.el-table th.el-table__cell {
+  background-color: transparent;
+}
+
+.el-table {
+  --el-table-border-color: var(--hr-border);
+  --el-table-header-bg-color: #1a2029;
+  --el-table-row-hover-bg-color: #1e242e;
+  --el-table-tr-bg-color: transparent;
+  font-size: 13px;
+}
+
+.el-table th.el-table__cell {
+  color: var(--hr-text-dim);
+  font-weight: 500;
+}
+
+.el-radio-button__inner {
+  background: transparent;
+}
+
+.el-drawer__header {
+  margin-bottom: 8px;
+}
